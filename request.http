@@ -1,0 +1,32 @@
+
+### Create account
+  POST http://localhost:8000/api/account/
+  Content-Type: application/json
+
+  {
+      "first_name": "mike",
+      "balance": "100.00"
+  }
+
+
+### Naive Transfer
+  POST http://localhost:8000/api/naive-transfer/
+  Content-Type: application/json
+
+  {
+      "from_user": "mike",
+      "to_user": "yassine",
+      "amount": 120.00
+  }
+
+
+### Row lock Transfer
+  POST http://localhost:8000/api/row-lock-transfer/
+  Content-Type: application/json
+
+  {
+      "from_user": "yassine",
+      "to_user": "yasser",
+      "amount": 1.00
+  }
+
