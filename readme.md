@@ -2,13 +2,11 @@
 
 A tiny wallet API that loses track of money on purpose, then fixes it two ways.
 
-Accounts transfer money to each other. The plan is to fire 100 concurrent transfers at the same two accounts, show the naive version losing updates, then run each fix under the same load and compare.
+Accounts transfer money to each other. A load script fires 100 concurrent transfers at the same two accounts. The naive version loses updates every time, and both fixes keep every dollar.
 
-**Stack:** Python 3.12, Django 6.1, Django REST Framework, PostgreSQL 19 (local)
+**Stack:** Python 3.12, Django 6.1, Django REST Framework, PostgreSQL 19 (local), Gunicorn, httpx
 
-**Planned:** httpx (load script), Gunicorn (benchmark server), pytest
-
-> **Status:** in progress. All three transfer views are built; the load script and tests are not. `TODO` marks anything missing.
+> **Status:** the three strategies and the load test are done. Still to do: pytest tests.
 
 ## The bug
 
@@ -49,11 +47,14 @@ Each strategy has its own view in `wallet/views/`, with a docstring explaining i
 | Method | Path                      | Body                             |
 | ------ | ------------------------- | -------------------------------- |
 | POST   | `/api/account/`           | `first_name`, `balance`          |
+| POST   | `/api/reset/`             | none; sets every balance to 100  |
 | POST   | `/api/naive-transfer/`    | `from_user`, `to_user`, `amount` |
 | POST   | `/api/row-lock-transfer/` | `from_user`, `to_user`, `amount` |
 | POST   | `/api/atomic-transfer/`   | `from_user`, `to_user`, `amount` |
 
 Accounts are identified by first name, case-insensitively. The API rejects duplicate names, but the database has no unique constraint yet. Transfers are rejected with a 400 if the amount is below 0.01, an account doesn't exist, both names match, or the sender's balance is too low.
+
+`/api/reset/` exists only for load testing and has no authentication, so never deploy it.
 
 Example requests are in `request.http`, for the VS Code REST Client extension.
 
@@ -91,14 +92,49 @@ DB_PASSWORD=your-postgres-password
 
 ```bash
 python manage.py migrate
-python manage.py runserver
+gunicorn race_condition.wsgi --workers 4 --threads 8
 ```
+
+Create the two accounts the load script uses, once:
+
+```bash
+curl -X POST localhost:8000/api/account/ -d first_name=Yassine -d balance=100.00
+curl -X POST localhost:8000/api/account/ -d first_name=Mike -d balance=100.00
+```
+
+Then run the load script from another terminal. It resets the balances, then sends 100 transfers of $1:
+
+```bash
+python -m wallet.utils.load_test
+```
+
+To test another strategy, change the URL at the bottom of `wallet/utils/load_test.py`.
+
+Use Gunicorn rather than `runserver` here. `runserver` starts a thread and a database connection per request, so 100 at once can go over Postgres's default limit of 100 connections.
 
 ## Results
 
-### First check
+### Load test
 
-One run per row: 100 transfers of $1 from Alice to Bob, up to 20 at a time. This used Django's test client in threads, not a real server, so it shows correctness, not speed.
+Each run resets both accounts to $100, then sends 100 concurrent $1 transfers from Yassine to Mike over HTTP. The correct result is $0 and $200.
+
+**Environment:** 2.3 GHz 8-core Intel Core i9, 16 GB RAM, macOS 26.6.2, PostgreSQL 19.0, Gunicorn with 4 workers and 8 threads each.
+
+| Strategy      | Run | Succeeded | Yassine | Mike | Lost debits | Lost credits | Total drift | Correct? |
+| ------------- | --- | --------- | ------- | ---- | ----------- | ------------ | ----------- | -------- |
+| Naive         | 1   | 100       | $59     | $144 | 59          | 56           | +$3         | No       |
+| Naive         | 2   | 100       | $65     | $137 | 65          | 63           | +$2         | No       |
+| Naive         | 3   | 100       | $65     | $134 | 65          | 66           | -$1         | No       |
+| Row lock      | 1-3 | 100       | $0      | $200 | 0           | 0            | $0          | Yes      |
+| Atomic update | 1-3 | 100       | $0      | $200 | 0           | 0            | $0          | Yes      |
+
+The total drift is tiny even though about 60 of the 100 transfers were lost on each side. Checking only the total would have nearly hidden the bug.
+
+**Speed:** every run took 0.7 to 0.9 seconds, whichever strategy it used. At this size, the fixes add no cost I could measure. Telling them apart would need more load and per-request timings.
+
+### Running out of money
+
+An earlier check that also covers rejected transfers. One run per row: 100 transfers of $1 from Alice to Bob, up to 20 at a time. This used Django's test client in threads, not a real server, so it shows correctness, not speed.
 
 | Strategy      | Alice starts with | Succeeded | Rejected | Alice after | Bob after | Correct? |
 | ------------- | ----------------- | --------- | -------- | ----------- | --------- | -------- |
@@ -111,34 +147,26 @@ One run per row: 100 transfers of $1 from Alice to Bob, up to 20 at a time. This
 
 The naive numbers change on every run, because they depend on timing.
 
-### Load test
-
-Not measured yet. Each run will be 100 concurrent transfers between the same two accounts, over HTTP.
-
-**Environment:** 2.3 GHz 8-core Intel Core i9, 16 GB RAM, macOS 26.6.2, PostgreSQL 19.0. Gunicorn workers and threads:
-
-| Strategy      | Succeeded | Rejected | Errors | Lost updates | Total drift | Negative balances | p50  | p95  | Transfers/s |
-| ------------- | --------- | -------- | ------ | ------------ | ----------- | ----------------- | ---- | ---- | ----------- |
-| Naive         | TODO      | TODO     | TODO   | TODO         | TODO        | TODO              | TODO | TODO | TODO        |
-| Row lock      | TODO      | TODO     | TODO   | TODO         | TODO        | TODO              | TODO | TODO | TODO        |
-| Atomic update | TODO      | TODO     | TODO   | TODO         | TODO        | TODO              | TODO | TODO | TODO        |
-
-
 ## What broke
 
-In the first check, the naive view reported 100 successful $1 transfers, but only $23 left Alice and only $17 reached Bob. The other updates were overwritten by requests working from an old balance.
+In the first load test run, the naive view reported 100 successful $1 transfers, but only $41 left Yassine and only $44 reached Mike. The other updates were overwritten by requests working from an old balance.
 
 - **No errors:** every request returned a 200, so nothing in the responses showed a problem.
-- **Money disappeared:** the two balances added up to $94 instead of $100, because debits and credits are lost independently.
-- **Overspending:** starting with $50, Alice made 100 successful $1 transfers. The balance check passed each time because it was reading an old balance.
+- **The total changed:** money was created in two runs and destroyed in the third, because debits and credits are lost independently.
+- **Overspending:** in the smaller check, Alice started with $50 and made 100 successful $1 transfers. The balance check passed each time because it was reading an old balance.
 - **No negative balances:** the naive view saves a number it already checked, so the balance looks valid even when it's wrong.
+- **Too many connections:** on `runserver`, 6 of 900 requests failed with `too many clients already`. No money was lost, and it stopped after switching to Gunicorn, which handles at most 32 requests at a time here.
 
 ## What I learned
 
 - **`F()` lets Postgres do the math.** `F("balance") - 80` means "take 80 off whatever the balance is right now", so Python never works from an old number. It only makes the subtraction safe, though. The "is there enough money?" check has to be in the same query, using `balance__gte`.
-- **A race condition is the gap between reading and writing.** Each request can be correct on its own and still produce a wrong result when two overlap.
+- **A race condition is the gap between reading and writing.** Each request can be correct on its own and still produce a wrong result when two overlap. When one save overwrites another, it's called a **lost update**.
 - **`transaction.atomic()` doesn't stop races by itself.** It makes several queries succeed or fail together. Stopping other requests from working with the same old balance takes a row lock or a conditional update.
-- **`select_for_update()` makes other transfers wait.** The balance check has to come after the lock, and locking rows in ID order avoids deadlocks.
+- **`select_for_update()` makes other transfers wait.** The balance check has to come after the lock.
+- **Lock rows in the same order to avoid deadlocks.** If Alice → Bob locks Alice first while Bob → Alice locks Bob first, each waits for the other until Postgres cancels one. When both lock the lower ID first, one simply waits its turn.
 - **`update()` returns how many rows changed.** Here, 1 means the debit worked and 0 means the balance was too low, so no separate read is needed.
-- **A 200 response doesn't prove the data is right.** The naive view returned 100 successes while losing money. I only saw it by comparing the final balances with the number of successful transfers.
+- **A 200 response doesn't prove the data is right.** The naive view returned 100 successes while losing money, which is a silent failure. I only saw it by comparing the final balances with the number of successful transfers.
 - **In DRF, use `validated_data` for logic, not `data`.** `validated_data` gives a `Decimal`, while `data` turns it into a string for the response.
+- **Correct locking isn't enough under load.** Every request needs a database connection, and Postgres has a limit. Capping the number of workers and threads makes extra requests wait instead of fail.
+- **`asyncio.gather` sends requests concurrently.** Awaiting each request inside a `for` loop would send them one at a time, and the race would never show up.
+- **Reuse the HTTP client.** My load script first created a new `httpx` client for every request, and a run took 3 to 4 seconds. Sharing one client cut that to under a second. Most of the time I was measuring was my own script, not the API.
