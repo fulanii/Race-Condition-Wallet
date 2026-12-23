@@ -94,8 +94,6 @@ python manage.py migrate
 python manage.py runserver
 ```
 
-TODO: load script and test commands.
-
 ## Results
 
 ### First check
@@ -117,7 +115,7 @@ The naive numbers change on every run, because they depend on timing.
 
 Not measured yet. Each run will be 100 concurrent transfers between the same two accounts, over HTTP.
 
-**Environment:** 2.3 GHz 8-core Intel Core i9, 16 GB RAM, macOS 26.6.2, PostgreSQL 19.0. Gunicorn workers and threads: TODO
+**Environment:** 2.3 GHz 8-core Intel Core i9, 16 GB RAM, macOS 26.6.2, PostgreSQL 19.0. Gunicorn workers and threads:
 
 | Strategy      | Succeeded | Rejected | Errors | Lost updates | Total drift | Negative balances | p50  | p95  | Transfers/s |
 | ------------- | --------- | -------- | ------ | ------------ | ----------- | ----------------- | ---- | ---- | ----------- |
@@ -125,7 +123,6 @@ Not measured yet. Each run will be 100 concurrent transfers between the same two
 | Row lock      | TODO      | TODO     | TODO   | TODO         | TODO        | TODO              | TODO | TODO | TODO        |
 | Atomic update | TODO      | TODO     | TODO   | TODO         | TODO        | TODO              | TODO | TODO | TODO        |
 
-# TODO's:
 
 ## What broke
 
@@ -137,3 +134,11 @@ In the first check, the naive view reported 100 successful $1 transfers, but onl
 - **No negative balances:** the naive view saves a number it already checked, so the balance looks valid even when it's wrong.
 
 ## What I learned
+
+- **`F()` lets Postgres do the math.** `F("balance") - 80` means "take 80 off whatever the balance is right now", so Python never works from an old number. It only makes the subtraction safe, though. The "is there enough money?" check has to be in the same query, using `balance__gte`.
+- **A race condition is the gap between reading and writing.** Each request can be correct on its own and still produce a wrong result when two overlap.
+- **`transaction.atomic()` doesn't stop races by itself.** It makes several queries succeed or fail together. Stopping other requests from working with the same old balance takes a row lock or a conditional update.
+- **`select_for_update()` makes other transfers wait.** The balance check has to come after the lock, and locking rows in ID order avoids deadlocks.
+- **`update()` returns how many rows changed.** Here, 1 means the debit worked and 0 means the balance was too low, so no separate read is needed.
+- **A 200 response doesn't prove the data is right.** The naive view returned 100 successes while losing money. I only saw it by comparing the final balances with the number of successful transfers.
+- **In DRF, use `validated_data` for logic, not `data`.** `validated_data` gives a `Decimal`, while `data` turns it into a string for the response.

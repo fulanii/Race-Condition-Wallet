@@ -27,11 +27,12 @@ Why use it:
 """
 
 from django.db import transaction
-from rest_framework.views import APIView
-from wallet.models import Account
-from wallet.serializers import TransferRequestSerializer
 from rest_framework import status
 from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from wallet.models import Account
+from wallet.serializers import TransferRequestSerializer
 
 
 class RowLockTransferView(APIView):

@@ -1,10 +1,7 @@
 from django.urls import path
-from wallet.views import (
-    AccountCreateView,
-    NaiveTransferView,
-    RowLockTransferView,
-    AtomicTransferView,
-)
+
+from wallet.views import (AccountCreateView, AtomicTransferView,
+                          NaiveTransferView, RowLockTransferView)
 
 urlpatterns = [
     path("account/", AccountCreateView.as_view(), name="create-account"),

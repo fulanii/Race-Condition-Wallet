@@ -25,11 +25,12 @@ Why start here:
     a baseline to compare them against.
 """
 
-from rest_framework.views import APIView
-from wallet.models import Account
-from wallet.serializers import TransferRequestSerializer
 from rest_framework import status
 from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from wallet.models import Account
+from wallet.serializers import TransferRequestSerializer
 
 
 class NaiveTransferView(APIView):

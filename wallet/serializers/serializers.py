@@ -1,6 +1,8 @@
-from rest_framework import serializers
-from wallet.models import Account
 from decimal import Decimal
+
+from rest_framework import serializers
+
+from wallet.models import Account
 
 
 # Account
